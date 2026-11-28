@@ -1,0 +1,9 @@
+Package: com.legacy.gemini
+Name: Gemini Legacy
+Depends: firmware (>= 10.0)
+Version: 0.1.0
+Architecture: iphoneos-arm
+Description: Native Gemini AI client for jailbroken iPad 4 (iOS 10). Reuses Google Drive/YouTube SSO authentication to interact with Gemini's web backend — no API key required.
+Maintainer: gemini-legacy-ios
+Author: gemini-legacy-ios
+Section: Utilities
