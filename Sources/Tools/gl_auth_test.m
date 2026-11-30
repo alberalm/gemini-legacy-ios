@@ -201,7 +201,7 @@ static int testFullPipeline(NSString *manualToken) {
         return 1;
     }
 
-    // ── Step 2: OAuthLogin + MergeSession ──
+    { // ── Step 2: OAuthLogin + MergeSession ──
     printSeparator(@"Step 2: OAuthLogin → MergeSession (Cookie Minting)");
     printInfo(@"Calling accounts.google.com/OAuthLogin?issueuberauth=1 ...");
 
@@ -241,6 +241,7 @@ static int testFullPipeline(NSString *manualToken) {
     if (![GLOAuthBridge hasValidGeminiCookies]) {
         printFail(@"Required cookies (__Secure-1PSID + SAPISID) not present.");
         return 2;
+    }
     }
 
 step3:
