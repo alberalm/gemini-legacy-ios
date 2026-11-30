@@ -52,15 +52,19 @@ Google's iOS apps share a long-lived SSO OAuth token in a shared Keychain Access
 
 ```bash
 make
-ldid -Sentitlements.plist .theos/obj/debug/gl_auth_test
-ldid -Sentitlements.plist .theos/obj/debug/gl_chat_test
+"$THEOS/bin/ldid" -Sentitlements.plist .theos/obj/debug/gl_auth_test
+"$THEOS/bin/ldid" -Sentitlements.plist .theos/obj/debug/gl_chat_test
 ```
 
 ### Deploy to iPad
 
 ```bash
+ssh root@<iPad-IP>
+rm -f /usr/local/bin/gl_auth_test /usr/local/bin/gl_chat_test
+exit
 scp .theos/obj/debug/gl_auth_test .theos/obj/debug/gl_chat_test root@<iPad-IP>:/usr/local/bin/
 ssh root@<iPad-IP>
+chmod +x /usr/local/bin/gl_auth_test /usr/local/bin/gl_chat_test
 gl_auth_test          # Test auth pipeline first
 gl_chat_test          # Then test chat transport
 ```

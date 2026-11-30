@@ -80,9 +80,7 @@ static NSString *const kClientIDKey     = @"GLAuthManager_clientID";
                     @"No Google SSO token found in keychain. Make sure YouTube or Google Drive "
                      "is installed and signed in, and that this app is signed with the correct "
                      "keychain-access-groups entitlement."}];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (completion) completion(NO, self.lastError);
-            });
+            if (completion) completion(NO, self.lastError);
             return;
         }
 
@@ -186,11 +184,14 @@ static NSString *const kClientIDKey     = @"GLAuthManager_clientID";
 
     [GLOAuthBridge mintCookiesWithAccessToken:accessToken completion:^(BOOL success, NSError *error) {
         if (!success) {
+            if ([GLOAuthBridge loadSystemGoogleCookies]) {
+                NSLog(@"[GLAuthManager] OAuthLogin rejected; loaded cookies from system binarycookies.");
+                [self bootstrapSessionWithCompletion:completion];
+                return;
+            }
             self.state = GLAuthStateFailed;
             self.lastError = error;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (completion) completion(NO, error);
-            });
+            if (completion) completion(NO, error);
             return;
         }
 
@@ -212,9 +213,7 @@ static NSString *const kClientIDKey     = @"GLAuthManager_clientID";
             } else {
                 self.state = GLAuthStateFailed;
                 self.lastError = error;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (completion) completion(NO, error);
-                });
+                if (completion) completion(NO, error);
             }
             return;
         }
@@ -238,9 +237,7 @@ static NSString *const kClientIDKey     = @"GLAuthManager_clientID";
             NSLog(@"[GLAuthManager] ✗ Session bootstrap failed: %@", error.localizedDescription);
         }
 
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (completion) completion(success, error);
-        });
+        if (completion) completion(success, error);
     }];
 }
 

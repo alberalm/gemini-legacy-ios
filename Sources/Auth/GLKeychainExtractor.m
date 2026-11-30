@@ -5,7 +5,7 @@ static NSString *const kGoogleSSOGroup = @"EQHXZ8M8AV.com.google.common.SSO";
 
 // Known Google iOS OAuth client IDs (YouTube iOS, Google Drive iOS)
 // These are public client IDs embedded in the app binaries.
-static NSString *const kYouTubeClientID    = @"755541669657-sv0bs09oo02lp0bssfdaqfg0ntq0d7qo.apps.googleusercontent.com";
+static NSString *const kYouTubeClientID    = @"755541669657-37sfm7r2irqekb2vctl1a6bpurkhcluh.apps.googleusercontent.com";
 static NSString *const kGoogleDriveClientID = @"313892590415-qp0qit30bkqshlehoio7l1qpg6fmj20c.apps.googleusercontent.com";
 
 @implementation GLKeychainExtractor
@@ -43,17 +43,35 @@ static NSString *const kGoogleDriveClientID = @"313892590415-qp0qit30bkqshlehoio
         if (service) entry[@"service"] = service;
 
         if (data) {
-            // Try to decode as UTF-8 string first (tokens are usually plain strings)
             NSString *tokenString = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
             if (tokenString) {
                 entry[@"token"] = tokenString;
             }
 
-            // Also try as JSON (some entries store structured data)
             NSError *jsonError = nil;
             id jsonObj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError];
             if (jsonObj && !jsonError) {
                 entry[@"json"] = jsonObj;
+            }
+
+            if (!entry[@"token"]) {
+                id plistObj = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+                if ([plistObj isKindOfClass:[NSString class]] && [plistObj length] > 0) {
+                    entry[@"token"] = plistObj;
+                } else if ([plistObj isKindOfClass:[NSDictionary class]] && !entry[@"json"]) {
+                    entry[@"json"] = plistObj;
+                }
+            }
+
+            if (!entry[@"token"]) {
+                NSString *latin1 = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+                if (latin1) {
+                    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:@"ya29\\.[A-Za-z0-9._-]+" options:0 error:nil];
+                    NSTextCheckingResult *match = [regex firstMatchInString:latin1 options:0 range:NSMakeRange(0, latin1.length)];
+                    if (match && match.range.location != NSNotFound) {
+                        entry[@"token"] = [latin1 substringWithRange:match.range];
+                    }
+                }
             }
         }
 
@@ -112,6 +130,22 @@ static NSString *const kGoogleDriveClientID = @"313892590415-qp0qit30bkqshlehoio
 + (NSString *)extractRefreshToken {
     NSArray<NSDictionary *> *tokens = [self extractSSOTokens];
 
+    NSMutableDictionary<NSString *, NSString *> *lastUsedByAccount = [NSMutableDictionary dictionary];
+    for (NSDictionary *entry in tokens) {
+        NSString *service = entry[@"service"];
+        NSString *account = entry[@"account"];
+        NSString *token   = entry[@"token"];
+        if ([service isEqualToString:@"com.google.sso.optional.1.lastUsed"] && account.length > 0 && token.length > 0) {
+            lastUsedByAccount[account] = token;
+        }
+    }
+
+    NSArray<NSDictionary *> *sortedTokens = [tokens sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSString *dateA = lastUsedByAccount[a[@"account"] ?: @""] ?: @"";
+        NSString *dateB = lastUsedByAccount[b[@"account"] ?: @""] ?: @"";
+        return [dateB compare:dateA];
+    }];
+
     NSArray *refreshTokenKeys = @[
         @"com.google.sso.optional.1.refreshToken",
         @"com.google.sso.optional.1.refresh_token",
@@ -119,12 +153,30 @@ static NSString *const kGoogleDriveClientID = @"313892590415-qp0qit30bkqshlehoio
         @"refresh_token",
     ];
 
-    for (NSDictionary *entry in tokens) {
+    for (NSDictionary *entry in sortedTokens) {
         NSString *service = entry[@"service"];
+        NSString *token   = entry[@"token"];
+
+        if ([token isKindOfClass:[NSString class]] && token.length > 0) {
+            for (NSString *pair in [token componentsSeparatedByString:@"&"]) {
+                NSRange eq = [pair rangeOfString:@"="];
+                if (eq.location != NSNotFound) {
+                    NSString *k = [pair substringToIndex:eq.location];
+                    if ([k isEqualToString:@"refreshToken"] || [k isEqualToString:@"refresh_token"]) {
+                        NSString *rawVal = [pair substringFromIndex:eq.location + 1];
+                        NSString *decoded = [rawVal stringByRemovingPercentEncoding] ?: rawVal;
+                        if (decoded.length > 0) {
+                            NSLog(@"[GLKeychainExtractor] Extracted refresh token for account: %@", entry[@"account"]);
+                            return decoded;
+                        }
+                    }
+                }
+            }
+        }
+
         for (NSString *key in refreshTokenKeys) {
             if ([service containsString:key] || [entry[@"account"] containsString:key]) {
-                NSString *token = entry[@"token"];
-                if (token.length > 0) {
+                if (token.length > 0 && ![token containsString:@"="]) {
                     return token;
                 }
             }
@@ -141,8 +193,7 @@ static NSString *const kGoogleDriveClientID = @"313892590415-qp0qit30bkqshlehoio
         }
     }
 
-    // Fallback: token strings starting with "1//" are typically refresh tokens
-    for (NSDictionary *entry in tokens) {
+    for (NSDictionary *entry in sortedTokens) {
         NSString *token = entry[@"token"];
         if (token.length > 20 && [token hasPrefix:@"1//"]) {
             return token;
@@ -153,29 +204,7 @@ static NSString *const kGoogleDriveClientID = @"313892590415-qp0qit30bkqshlehoio
 }
 
 + (NSString *)extractClientID {
-    // Try to find client_id from keychain metadata
-    NSArray<NSDictionary *> *tokens = [self extractSSOTokens];
-    for (NSDictionary *entry in tokens) {
-        NSDictionary *json = entry[@"json"];
-        if ([json isKindOfClass:[NSDictionary class]]) {
-            NSString *clientID = json[@"client_id"];
-            if ([clientID isKindOfClass:[NSString class]] && clientID.length > 0) {
-                return clientID;
-            }
-        }
-    }
-
-    // Check which Google app is installed and return its known client_id
-    if ([[NSFileManager defaultManager] fileExistsAtPath:@"/Applications/YouTube.app"]) {
-        return kYouTubeClientID;
-    }
-    if ([[NSFileManager defaultManager] fileExistsAtPath:@"/Applications/Google Drive.app"] ||
-        [[NSFileManager defaultManager] fileExistsAtPath:@"/Applications/GoogleDrive.app"]) {
-        return kGoogleDriveClientID;
-    }
-
-    // Default to YouTube's client ID
-    return kYouTubeClientID;
+    return @"1020235863622-2mavq6gqv39c36gf5fvo01bh48gqibns.apps.googleusercontent.com";
 }
 
 + (NSArray<NSDictionary *> *)dumpAllSSOKeychainItems {

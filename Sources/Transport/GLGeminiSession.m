@@ -22,9 +22,9 @@ static NSString *const kGeminiOrigin = @"https://gemini.google.com";
     NSURL *url = [NSURL URLWithString:kGeminiAppURL];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.HTTPMethod = @"GET";
-    [request setValue:@"Mozilla/5.0 (iPad; CPU OS 10_3_3 like Mac OS X) "
-                       "AppleWebKit/603.3.8 (KHTML, like Gecko) "
-                       "Version/10.0 Mobile/14G60 Safari/602.1"
+    [request setValue:@"Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/131.0.0.0 Safari/537.36"
    forHTTPHeaderField:@"User-Agent"];
     [request setValue:@"text/html,application/xhtml+xml" forHTTPHeaderField:@"Accept"];
 
@@ -45,8 +45,17 @@ static NSString *const kGeminiOrigin = @"https://gemini.google.com";
             }
 
             NSHTTPURLResponse *httpResp = (NSHTTPURLResponse *)response;
-            NSLog(@"[GLGeminiSession] Bootstrap HTTP %ld, %lu bytes",
-                  (long)httpResp.statusCode, (unsigned long)data.length);
+            NSLog(@"[GLGeminiSession] Bootstrap HTTP %ld (%@), %lu bytes",
+                  (long)httpResp.statusCode, httpResp.URL.absoluteString, (unsigned long)data.length);
+
+            if (httpResp.URL.host && ![httpResp.URL.host isEqualToString:@"gemini.google.com"]) {
+                NSError *err = [self errorWithCode:4
+                    message:[NSString stringWithFormat:
+                        @"Redirected to %@ — cookies were rejected or incomplete (include __Secure-1PSIDCC).",
+                        httpResp.URL.host]];
+                if (completion) completion(NO, err);
+                return;
+            }
 
             if (httpResp.statusCode != 200) {
                 NSError *err = [self errorWithCode:1

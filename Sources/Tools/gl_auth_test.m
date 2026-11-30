@@ -217,7 +217,15 @@ static int testFullPipeline(NSString *manualToken) {
     }];
     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
 
-    if (exitCode != 0) return exitCode;
+    if (exitCode != 0) {
+        printInfo(@"Falling back to /var/mobile/Library/Cookies/Cookies.binarycookies...");
+        if ([GLOAuthBridge loadSystemGoogleCookies]) {
+            printOK(@"Loaded Google session cookies from system binarycookies!");
+            exitCode = 0;
+        } else {
+            return exitCode;
+        }
+    }
 
     // Verify cookies
     printInfo(@"Checking cookie jar...");
@@ -282,6 +290,7 @@ step3:
 
 static int testWithExistingCookies(void) {
     printSeparator(@"Testing with existing cookies (skipping token steps)");
+    [GLOAuthBridge loadSystemGoogleCookies];
 
     if (![GLOAuthBridge hasValidGeminiCookies]) {
         printFail(@"No valid Gemini cookies found in the cookie jar.");
@@ -326,6 +335,10 @@ int main(int argc, const char *argv[]) {
         BOOL doTestTLS = NO;
         BOOL doCookiesOnly = NO;
         NSString *manualToken = nil;
+        NSString *manualPSID = nil;
+        NSString *manualPSIDTS = nil;
+        NSString *manualSAPISID = nil;
+        NSString *manualCookieStr = nil;
 
         for (NSUInteger i = 1; i < args.count; i++) {
             NSString *arg = args[i];
@@ -337,6 +350,14 @@ int main(int argc, const char *argv[]) {
                 doCookiesOnly = YES;
             } else if ([arg isEqualToString:@"--token"] && i + 1 < args.count) {
                 manualToken = args[++i];
+            } else if ([arg isEqualToString:@"--psid"] && i + 1 < args.count) {
+                manualPSID = args[++i];
+            } else if ([arg isEqualToString:@"--psidts"] && i + 1 < args.count) {
+                manualPSIDTS = args[++i];
+            } else if ([arg isEqualToString:@"--sapisid"] && i + 1 < args.count) {
+                manualSAPISID = args[++i];
+            } else if ([arg isEqualToString:@"--cookie-str"] && i + 1 < args.count) {
+                manualCookieStr = args[++i];
             } else if ([arg isEqualToString:@"--help"] || [arg isEqualToString:@"-h"]) {
                 fprintf(stderr, "\nUsage: gl_auth_test [OPTIONS]\n\n");
                 fprintf(stderr, "  (no args)          Full pipeline: keychain → cookies → SNlM0e\n");
@@ -347,6 +368,14 @@ int main(int argc, const char *argv[]) {
                 fprintf(stderr, "  --help             Show this help\n\n");
                 return 0;
             }
+        }
+
+        if (manualCookieStr) {
+            [GLOAuthBridge saveCookieHeaderString:manualCookieStr];
+            doCookiesOnly = YES;
+        } else if (manualPSID && manualSAPISID) {
+            [GLOAuthBridge saveManualCookiesWithPSID:manualPSID psidts:manualPSIDTS sapisid:manualSAPISID];
+            doCookiesOnly = YES;
         }
 
         // Dispatch to requested mode

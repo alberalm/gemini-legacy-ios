@@ -68,6 +68,170 @@ static NSString *const kGeminiContinue  = @"https://gemini.google.com/app";
     }];
 }
 
+static NSString *const kSavedCookiesPlist = @"/var/mobile/Library/Preferences/com.gemini.legacy.cookies.plist";
+
++ (void)saveCookieDictionary:(NSDictionary<NSString *, NSString *> *)cookies {
+    if (cookies.count == 0) return;
+    NSMutableDictionary *merged = [NSMutableDictionary dictionaryWithContentsOfFile:kSavedCookiesPlist] ?: [NSMutableDictionary dictionary];
+    [merged addEntriesFromDictionary:cookies];
+    [merged writeToFile:kSavedCookiesPlist atomically:YES];
+    [self loadSavedPlistCookies];
+}
+
++ (void)saveManualCookiesWithPSID:(NSString *)psid psidts:(NSString *)psidts sapisid:(NSString *)sapisid {
+    if (psid.length == 0 || sapisid.length == 0) return;
+    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"__Secure-1PSID": psid,
+        @"SAPISID": sapisid,
+    }];
+    if (psidts.length > 0) dict[@"__Secure-1PSIDTS"] = psidts;
+    [self saveCookieDictionary:dict];
+}
+
++ (void)saveCookieHeaderString:(NSString *)cookieHeader {
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    for (NSString *part in [cookieHeader componentsSeparatedByString:@";"]) {
+        NSString *trimmed = [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSRange eq = [trimmed rangeOfString:@"="];
+        if (eq.location != NSNotFound && eq.location > 0) {
+            NSString *name = [trimmed substringToIndex:eq.location];
+            NSString *val  = [trimmed substringFromIndex:eq.location + 1];
+            if (val.length > 0) dict[name] = val;
+        }
+    }
+    [self saveCookieDictionary:dict];
+}
+
++ (BOOL)loadSavedPlistCookies {
+    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:kSavedCookiesPlist];
+    if (![dict isKindOfClass:[NSDictionary class]] || dict.count == 0) return NO;
+
+    NSHTTPCookieStorage *jar = [NSHTTPCookieStorage sharedHTTPCookieStorage];
+    NSDate *expires = [NSDate dateWithTimeIntervalSinceNow:30 * 86400];
+
+    for (NSString *name in dict) {
+        NSString *val = dict[name];
+        if (![val isKindOfClass:[NSString class]] || val.length == 0) continue;
+        NSDictionary *props = @{
+            NSHTTPCookieDomain:  @".google.com",
+            NSHTTPCookiePath:    @"/",
+            NSHTTPCookieSecure:  @"TRUE",
+            NSHTTPCookieExpires: expires,
+            NSHTTPCookieName:    name,
+            NSHTTPCookieValue:   val,
+        };
+        NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:props];
+        if (cookie) [jar setCookie:cookie];
+    }
+
+    return [self hasValidGeminiCookies];
+}
+
++ (BOOL)loadSystemGoogleCookies {
+    if ([self loadSavedPlistCookies]) {
+        return YES;
+    }
+    NSString *path = @"/var/mobile/Library/Cookies/Cookies.binarycookies";
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data.length < 8) return NO;
+
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    if (memcmp(bytes, "cook", 4) != 0) return NO;
+
+    uint32_t numPagesBE = 0;
+    memcpy(&numPagesBE, bytes + 4, 4);
+    uint32_t numPages = CFSwapInt32BigToHost(numPagesBE);
+    if (numPages == 0 || numPages > 1024 || 8 + (NSUInteger)numPages * 4 > data.length) return NO;
+
+    NSHTTPCookieStorage *jar = [NSHTTPCookieStorage sharedHTTPCookieStorage];
+    NSUInteger pageOffset = 8 + (NSUInteger)numPages * 4;
+
+    for (uint32_t p = 0; p < numPages; p++) {
+        uint32_t pageSizeBE = 0;
+        memcpy(&pageSizeBE, bytes + 8 + p * 4, 4);
+        uint32_t pageSize = CFSwapInt32BigToHost(pageSizeBE);
+        if (pageSize < 16 || pageOffset + pageSize > data.length) break;
+
+        uint32_t numCookiesLE = 0;
+        memcpy(&numCookiesLE, bytes + pageOffset + 4, 4);
+        uint32_t numCookies = CFSwapInt32LittleToHost(numCookiesLE);
+        if (8 + (NSUInteger)numCookies * 4 > pageSize) {
+            pageOffset += pageSize;
+            continue;
+        }
+
+        for (uint32_t c = 0; c < numCookies; c++) {
+            uint32_t cOffLE = 0;
+            memcpy(&cOffLE, bytes + pageOffset + 8 + c * 4, 4);
+            uint32_t cOff = CFSwapInt32LittleToHost(cOffLE);
+            NSUInteger recStart = pageOffset + cOff;
+            if (recStart + 56 > pageOffset + pageSize) continue;
+
+            uint32_t recSizeLE = 0, flagsLE = 0, urlOffLE = 0, nameOffLE = 0, pathOffLE = 0, valOffLE = 0;
+            uint64_t expBitsLE = 0;
+            memcpy(&recSizeLE, bytes + recStart + 0, 4);
+            memcpy(&flagsLE,   bytes + recStart + 8, 4);
+            memcpy(&urlOffLE,  bytes + recStart + 16, 4);
+            memcpy(&nameOffLE, bytes + recStart + 20, 4);
+            memcpy(&pathOffLE, bytes + recStart + 24, 4);
+            memcpy(&valOffLE,  bytes + recStart + 28, 4);
+            memcpy(&expBitsLE, bytes + recStart + 40, 8);
+
+            uint32_t recSize = CFSwapInt32LittleToHost(recSizeLE);
+            uint32_t flags   = CFSwapInt32LittleToHost(flagsLE);
+            uint32_t urlOff  = CFSwapInt32LittleToHost(urlOffLE);
+            uint32_t nameOff = CFSwapInt32LittleToHost(nameOffLE);
+            uint32_t pathOff = CFSwapInt32LittleToHost(pathOffLE);
+            uint32_t valOff  = CFSwapInt32LittleToHost(valOffLE);
+            uint64_t expBits = CFSwapInt64LittleToHost(expBitsLE);
+            double expTime = 0;
+            memcpy(&expTime, &expBits, 8);
+
+            if (recSize < 56 || recStart + recSize > pageOffset + pageSize) continue;
+
+            NSString *(^readStr)(uint32_t) = ^NSString *(uint32_t off) {
+                if (off < 32 || off >= recSize) return nil;
+                const char *ptr = (const char *)(bytes + recStart + off);
+                size_t maxLen = recSize - off;
+                size_t len = strnlen(ptr, maxLen);
+                if (len == maxLen) return nil;
+                return [[NSString alloc] initWithBytes:ptr length:len encoding:NSUTF8StringEncoding];
+            };
+
+            NSString *domain = readStr(urlOff);
+            NSString *name   = readStr(nameOff);
+            NSString *cpath  = readStr(pathOff);
+            NSString *value  = readStr(valOff);
+
+            if (domain.length > 0 && name.length > 0 && value != nil &&
+                ([domain hasSuffix:@".google.com"] || [domain isEqualToString:@"google.com"])) {
+                NSMutableDictionary *props = [NSMutableDictionary dictionaryWithDictionary:@{
+                    NSHTTPCookieDomain: domain,
+                    NSHTTPCookieName:   name,
+                    NSHTTPCookiePath:   cpath.length > 0 ? cpath : @"/",
+                    NSHTTPCookieValue:  value,
+                }];
+                if ((flags & 0x1) || [name hasPrefix:@"__Secure-"]) {
+                    props[NSHTTPCookieSecure] = @"TRUE";
+                }
+                if (expTime > 0) {
+                    props[NSHTTPCookieExpires] = [NSDate dateWithTimeIntervalSinceReferenceDate:expTime];
+                }
+                NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:props];
+                if (cookie) {
+                    [jar setCookie:cookie];
+                    if ([name isEqualToString:@"__Secure-1PSID"] || [name isEqualToString:@"SAPISID"]) {
+                        NSLog(@"[GLOAuthBridge] Loaded %@ (%lu chars, expires: %@)", name, (unsigned long)value.length, cookie.expiresDate);
+                    }
+                }
+            }
+        }
+        pageOffset += pageSize;
+    }
+
+    return [self hasValidGeminiCookies];
+}
+
 + (BOOL)hasValidGeminiCookies {
     NSString *psid = [self cookieValueForName:@"__Secure-1PSID"];
     NSString *sapisid = [self cookieValueForName:@"SAPISID"];
@@ -232,8 +396,9 @@ static NSString *const kGeminiContinue  = @"https://gemini.google.com/app";
 #pragma mark - Helpers
 
 + (NSString *)urlEncode:(NSString *)string {
-    return [string stringByAddingPercentEncodingWithAllowedCharacters:
-            [NSCharacterSet URLQueryAllowedCharacterSet]];
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    return [string stringByAddingPercentEncodingWithAllowedCharacters:allowed];
 }
 
 @end

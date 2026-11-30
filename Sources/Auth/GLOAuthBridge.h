@@ -29,6 +29,9 @@ typedef void(^GLOAuthBridgeCompletion)(BOOL success, NSError * _Nullable error);
 
 /// Checks if valid Gemini cookies are present in the shared cookie storage.
 + (BOOL)hasValidGeminiCookies;
++ (BOOL)loadSystemGoogleCookies;
++ (void)saveManualCookiesWithPSID:(NSString *)psid psidts:(NSString *)psidts sapisid:(NSString *)sapisid;
++ (void)saveCookieHeaderString:(NSString *)cookieHeader;
 
 /// Returns the value of a specific cookie for .google.com, or nil.
 + (NSString *)cookieValueForName:(NSString *)name;

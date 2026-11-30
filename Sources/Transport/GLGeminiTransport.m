@@ -154,9 +154,9 @@ static NSString *const kGeminiOrigin = @"https://gemini.google.com";
    forHTTPHeaderField:@"Content-Type"];
     [request setValue:kGeminiOrigin forHTTPHeaderField:@"Origin"];
     [request setValue:kGeminiOrigin forHTTPHeaderField:@"Referer"];
-    [request setValue:@"Mozilla/5.0 (iPad; CPU OS 10_3_3 like Mac OS X) "
-                       "AppleWebKit/603.3.8 (KHTML, like Gecko) "
-                       "Version/10.0 Mobile/14G60 Safari/602.1"
+    [request setValue:@"Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/131.0.0.0 Safari/537.36"
    forHTTPHeaderField:@"User-Agent"];
 
     // SAPISIDHASH authorization
@@ -327,6 +327,32 @@ static NSString *const kGeminiOrigin = @"https://gemini.google.com";
 
 #pragma mark - Response Parser
 
+static NSString *GLFindCandidateText(id obj) {
+    if ([obj isKindOfClass:[NSString class]]) {
+        NSString *str = (NSString *)obj;
+        if (str.length == 0 ||
+            [str hasPrefix:@"rc_"] ||
+            [str hasPrefix:@"c_"] ||
+            [str hasPrefix:@"r_"] ||
+            [str hasPrefix:@"http://"] ||
+            [str hasPrefix:@"https://"]) {
+            return nil;
+        }
+        return str;
+    }
+    if ([obj isKindOfClass:[NSArray class]]) {
+        NSString *longest = nil;
+        for (id item in (NSArray *)obj) {
+            NSString *cand = GLFindCandidateText(item);
+            if (cand && (!longest || cand.length > longest.length)) {
+                longest = cand;
+            }
+        }
+        return longest;
+    }
+    return nil;
+}
+
 - (GLStreamResult *)parseStreamResponse:(NSData *)data error:(NSError **)outError {
     NSString *raw = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     if (!raw) {
@@ -334,174 +360,163 @@ static NSString *const kGeminiOrigin = @"https://gemini.google.com";
         return nil;
     }
 
-    /*
-     * Response format:
-     *   )]}'           ← XSS protection prefix
-     *   \n
-     *   <byte_count>   ← decimal number
-     *   <json_chunk>   ← JSON array
-     *   <byte_count>
-     *   <json_chunk>
-     *   ...
-     *
-     * We need to find the chunk containing "wrb.fr" — that has our response.
-     */
-
-    // Strip the )]}' prefix
     NSString *body = raw;
-    if ([body hasPrefix:@")]}\'"]) {
+    if ([body hasPrefix:@")]}\x27"]) {
         body = [body substringFromIndex:4];
     }
 
-    // Parse all chunks: find lines that are JSON arrays
     NSArray<NSArray *> *chunks = [self extractJSONChunksFromBody:body];
-
     if (chunks.count == 0) {
         if (outError) *outError = [self errorWithCode:11 message:@"No JSON chunks found in response"];
         return nil;
     }
 
-    // Find the "wrb.fr" chunk
-    NSArray *wrbChunk = nil;
+    BOOL foundAnyWrb = NO;
+    NSString *bestText = nil;
+    NSString *bestConvID = nil;
+    NSString *bestRespID = nil;
+    NSString *bestChoiceID = nil;
+    NSArray *bestInner = nil;
+    id lastCandidates = nil;
+
+    NSArray *textPaths = @[
+        @[@4, @0, @1, @0],
+        @[@4, @0, @1, @0, @0],
+        @[@4, @0, @2, @0],
+        @[@4, @0, @0, @0],
+    ];
+
     for (NSArray *chunk in chunks) {
         if (![chunk isKindOfClass:[NSArray class]]) continue;
         for (id item in chunk) {
             if (![item isKindOfClass:[NSArray class]]) continue;
             NSArray *row = (NSArray *)item;
-            if (row.count >= 2 &&
-                [row[0] isKindOfClass:[NSString class]] &&
-                [row[0] isEqualToString:@"wrb.fr"]) {
-                wrbChunk = row;
-                break;
+            if (row.count < 2 ||
+                ![row[0] isKindOfClass:[NSString class]] ||
+                ![row[0] isEqualToString:@"wrb.fr"]) {
+                continue;
+            }
+
+            foundAnyWrb = YES;
+
+            NSString *innerJSONString = nil;
+            if (row.count >= 3 && [row[2] isKindOfClass:[NSString class]]) {
+                innerJSONString = row[2];
+            } else if ([row[1] isKindOfClass:[NSString class]] &&
+                       ([(NSString *)row[1] hasPrefix:@"["] || [(NSString *)row[1] hasPrefix:@"{"])) {
+                innerJSONString = row[1];
+            }
+
+            if (!innerJSONString) continue;
+
+            NSData *innerData = [innerJSONString dataUsingEncoding:NSUTF8StringEncoding];
+            NSError *jsonError = nil;
+            NSArray *inner = [NSJSONSerialization JSONObjectWithData:innerData options:0 error:&jsonError];
+            if (jsonError || ![inner isKindOfClass:[NSArray class]]) continue;
+
+            NSString *convID   = [self extractValueAtPath:@[@1, @0] fromArray:inner];
+            NSString *respID   = [self extractValueAtPath:@[@1, @1] fromArray:inner];
+            NSString *choiceID = [self extractValueAtPath:@[@4, @0, @0] fromArray:inner];
+            if (convID.length > 0)   bestConvID = convID;
+            if (respID.length > 0)   bestRespID = respID;
+            if (choiceID.length > 0) bestChoiceID = choiceID;
+
+            if (inner.count > 4 && [inner[4] isKindOfClass:[NSArray class]] && [(NSArray *)inner[4] count] > 0) {
+                lastCandidates = inner[4];
+                NSString *candidateText = nil;
+                for (NSArray *path in textPaths) {
+                    candidateText = [self extractValueAtPath:path fromArray:inner];
+                    if (candidateText.length > 0) break;
+                }
+                if (!candidateText) {
+                    candidateText = GLFindCandidateText([(NSArray *)inner[4] firstObject]);
+                }
+                if (candidateText.length > 0 && candidateText.length >= bestText.length) {
+                    bestText = candidateText;
+                    bestInner = inner;
+                }
             }
         }
-        if (wrbChunk) break;
     }
 
-    if (!wrbChunk || wrbChunk.count < 2) {
+    if (!foundAnyWrb) {
         if (outError) *outError = [self errorWithCode:12
-            message:@"No 'wrb.fr' chunk found in response. The endpoint may have changed."];
+            message:@"No \x27wrb.fr\x27 chunk found in response. The endpoint may have changed."];
         return nil;
     }
 
-    // wrbChunk[1] is a JSON string that needs to be parsed again (double-serialization)
-    NSString *innerJSONString = wrbChunk[1];
-    if (![innerJSONString isKindOfClass:[NSString class]]) {
-        if (outError) *outError = [self errorWithCode:13
-            message:@"wrb.fr payload is not a string"];
-        return nil;
-    }
-
-    NSData *innerData = [innerJSONString dataUsingEncoding:NSUTF8StringEncoding];
-    NSError *jsonError = nil;
-    NSArray *inner = [NSJSONSerialization JSONObjectWithData:innerData options:0 error:&jsonError];
-    if (jsonError || ![inner isKindOfClass:[NSArray class]]) {
-        if (outError) *outError = [self errorWithCode:14
-            message:[NSString stringWithFormat:@"Failed to parse inner JSON: %@",
-                     jsonError.localizedDescription ?: @"not an array"]];
-        return nil;
-    }
-
-    // ── Extract response text ──
-    // The text is typically at inner[4][0][1][0] but can vary.
-    // Try multiple known paths for resilience.
-    NSString *responseText = nil;
-    NSArray *textPaths = @[
-        @[@4, @0, @1, @0],     // Most common (2024-2025)
-        @[@0, @0],              // Older format
-        @[@4, @0, @0, @0],     // Alternative
-    ];
-
-    for (NSArray *path in textPaths) {
-        responseText = [self extractValueAtPath:path fromArray:inner];
-        if (responseText) break;
-    }
-
-    if (!responseText) {
-        // Last resort: walk the structure looking for the longest string
-        responseText = [self findLongestStringInArray:inner minLength:10];
-    }
-
-    if (!responseText) {
+    if (bestText.length == 0) {
+        NSLog(@"[GLGeminiTransport] Candidates payload: %@", lastCandidates);
         if (outError) *outError = [self errorWithCode:15
-            message:@"Could not extract response text from parsed response"];
+            message:@"Could not extract response text from candidate payload"];
         return nil;
     }
 
-    // ── Extract conversation tracking IDs ──
-    NSString *convID   = [self extractValueAtPath:@[@1, @0] fromArray:inner];
-    NSString *respID   = [self extractValueAtPath:@[@1, @1] fromArray:inner];
-    NSString *choiceID = [self extractValueAtPath:@[@4, @0, @0] fromArray:inner];
-
-    // ── Build result ──
     GLStreamResult *result = [[GLStreamResult alloc] init];
-    result.text = responseText;
-    result.conversationID = convID;
-    result.responseID = respID;
-    result.choiceID = choiceID;
-    result.rawParsed = inner;
-
+    result.text = bestText;
+    result.conversationID = bestConvID;
+    result.responseID = bestRespID;
+    result.choiceID = bestChoiceID;
+    result.rawParsed = bestInner;
     return result;
 }
 
 #pragma mark - Chunk Extractor
 
 - (NSArray<NSArray *> *)extractJSONChunksFromBody:(NSString *)body {
-    /*
-     * The body after stripping )]}' consists of alternating lines:
-     *   <decimal_byte_count>\n
-     *   <json_array>\n
-     *
-     * We scan for lines that start with '[' and try to parse them.
-     */
     NSMutableArray<NSArray *> *chunks = [NSMutableArray array];
     NSArray<NSString *> *lines = [body componentsSeparatedByString:@"\n"];
 
     NSMutableString *currentChunk = nil;
-    NSInteger expectedBytes = 0;
+    NSUInteger expectedBytes = 0;
+    NSCharacterSet *nonDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
 
     for (NSString *rawLine in lines) {
         NSString *line = [rawLine stringByTrimmingCharactersInSet:
                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-
         if (line.length == 0) continue;
 
-        // Check if this line is a byte count (all digits)
-        NSCharacterSet *nonDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
-        if ([line rangeOfCharacterFromSet:nonDigits].location == NSNotFound && line.length < 10) {
-            // This is a byte count line — next line(s) will be JSON
-            expectedBytes = [line integerValue];
-            currentChunk = [NSMutableString string];
+        // Byte-count delimiter line
+        if (!currentChunk &&
+            [line rangeOfCharacterFromSet:nonDigits].location == NSNotFound &&
+            line.length < 10) {
+            expectedBytes = (NSUInteger)[line integerValue];
             continue;
         }
 
-        // Otherwise, this is data
-        if (currentChunk) {
-            [currentChunk appendString:rawLine];
-            [currentChunk appendString:@"\n"];
-
-            // Try to parse when we have enough data
-            if ((NSInteger)currentChunk.length >= expectedBytes || expectedBytes == 0) {
-                NSData *jsonData = [currentChunk dataUsingEncoding:NSUTF8StringEncoding];
-                NSError *err = nil;
-                id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:&err];
-                if (parsed && [parsed isKindOfClass:[NSArray class]]) {
-                    [chunks addObject:parsed];
-                }
-                currentChunk = nil;
+        // Fast path: single-line JSON array frame
+        if (!currentChunk && [line hasPrefix:@"["]) {
+            NSData *jsonData = [line dataUsingEncoding:NSUTF8StringEncoding];
+            id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:nil];
+            if ([parsed isKindOfClass:[NSArray class]]) {
+                [chunks addObject:parsed];
                 expectedBytes = 0;
-            }
-        } else {
-            // Try parsing standalone lines that look like JSON arrays
-            if ([line hasPrefix:@"["]) {
-                NSData *jsonData = [line dataUsingEncoding:NSUTF8StringEncoding];
-                NSError *err = nil;
-                id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:&err];
-                if (parsed && [parsed isKindOfClass:[NSArray class]]) {
-                    [chunks addObject:parsed];
-                }
+                continue;
             }
         }
+
+        // Multi-line JSON fallback using UTF-8 byte length
+        if (!currentChunk) {
+            currentChunk = [NSMutableString string];
+        }
+        [currentChunk appendString:rawLine];
+        [currentChunk appendString:@"\n"];
+
+        NSData *jsonData = [currentChunk dataUsingEncoding:NSUTF8StringEncoding];
+        id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:nil];
+        if ([parsed isKindOfClass:[NSArray class]]) {
+            [chunks addObject:parsed];
+            currentChunk = nil;
+            expectedBytes = 0;
+        } else if (expectedBytes > 0 && jsonData.length >= expectedBytes) {
+            currentChunk = nil;
+            expectedBytes = 0;
+        }
+    }
+
+    if (chunks.count == 0) {
+        NSLog(@"[GLGeminiTransport] Raw response preview: %@",
+              [body substringToIndex:MIN(600, body.length)]);
     }
 
     return chunks;
@@ -575,8 +590,9 @@ static NSString *const kGeminiOrigin = @"https://gemini.google.com";
 #pragma mark - Helpers
 
 - (NSString *)urlEncode:(NSString *)string {
-    return [string stringByAddingPercentEncodingWithAllowedCharacters:
-            [NSCharacterSet URLQueryAllowedCharacterSet]];
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    return [string stringByAddingPercentEncodingWithAllowedCharacters:allowed];
 }
 
 - (NSError *)errorWithCode:(NSInteger)code message:(NSString *)message {

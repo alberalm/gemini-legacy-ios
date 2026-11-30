@@ -10,7 +10,7 @@ Before you begin:
 
 - [x] iPad 4 running iOS 10.x, jailbroken (e.g., via h3lix or doubleH3lix)
 - [x] **YouTube** or **Google Drive** installed and **signed in** with a Google account
-- [x] SSH access to the iPad (OpenSSH via Cydia), or mTerminal
+- [x] SSH access to the iPad (OpenSSH via Cydia), or mTerminal (/usr/sbin/sshd)
 - [x] `gl_auth_test` binary built, signed with `ldid -Sentitlements.plist`, and copied to the iPad
 
 ---
